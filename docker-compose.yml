@@ -1,0 +1,106 @@
+services:
+  postgres:
+    image: postgres:16.9-alpine
+    ports:
+      - 5432:5432
+    hostname: postgres
+    environment:
+      POSTGRES_USER: "postgres"
+      POSTGRES_PASSWORD: "postgres"
+      POSTGRES_DB: "lightning_network"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d lightning_network"]
+      interval: 10s
+      retries: 5
+      start_period: 30s
+      timeout: 5s
+
+  lnd:
+    image: lightninglabs/lnd:v0.17.4-beta
+    ports:
+      - "9735:9735"
+      - "10009:10009"
+    volumes:
+      - lnd_data:/root/.lnd
+    command: >
+      lnd
+      --bitcoin.active
+      --bitcoin.regtest
+      --bitcoin.node=bitcoind
+      --bitcoind.rpchost=bitcoind:18443
+      --bitcoind.rpcuser=bitcoin
+      --bitcoind.rpcpass=bitcoin
+      --bitcoind.zmqpubrawblock=tcp://bitcoind:28332
+      --bitcoind.zmqpubrawtx=tcp://bitcoind:28333
+      --debuglevel=info
+      --noseedbackup
+      --trickledelay=5000
+      --alias=demo-lnd
+      --externalip=lnd
+      --tlsextradomain=lnd
+      --listen=0.0.0.0:9735
+      --rpclisten=0.0.0.0:10009
+      --restlisten=0.0.0.0:8080
+    depends_on:
+      - bitcoind
+    restart: unless-stopped
+
+  bitcoind:
+    image: ruimarinho/bitcoin-core:0.21
+    ports:
+      - "18443:18443"
+      - "28332:28332"
+      - "28333:28333"
+    volumes:
+      - bitcoin_data:/bitcoin/.bitcoin
+    command: >
+      bitcoind
+      -printtoconsole
+      -regtest=1
+      -rpcallowip=0.0.0.0/0
+      -rpcbind=0.0.0.0:18443
+      -rpcuser=bitcoin
+      -rpcpassword=bitcoin
+      -fallbackfee=0.0002
+      -zmqpubrawblock=tcp://0.0.0.0:28332
+      -zmqpubrawtx=tcp://0.0.0.0:28333
+      -txindex=1
+    restart: unless-stopped
+  
+  lightning-backend:
+    build: ./backend
+    ports:
+      - 8081:8081
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/lightning_network
+      NODE_ENV: development
+      LND_HOST: lnd:10009
+      LND_TLS_CERT_PATH: /lnd/tls.cert
+      LND_MACAROON_PATH: /lnd/data/chain/bitcoin/regtest/admin.macaroon
+    volumes:
+      - lnd_data:/lnd
+    depends_on:
+      postgres:
+        condition: service_healthy
+      lnd:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-sSfo", "/dev/null", "http://localhost:8081/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+
+  lightning-frontend:
+    build: ./frontend
+    ports:
+      - 3000:3000
+    environment:
+      REACT_APP_API_URL: http://localhost:8081
+    depends_on:
+      lightning-backend:
+        condition: service_healthy
+
+volumes:
+  lnd_data:
+  bitcoin_data:
